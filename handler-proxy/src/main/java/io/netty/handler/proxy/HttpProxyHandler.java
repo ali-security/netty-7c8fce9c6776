@@ -41,6 +41,8 @@ import io.netty.util.internal.ObjectUtil;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.util.Iterator;
+import java.util.Map.Entry;
 
 public final class HttpProxyHandler extends ProxyHandler {
 
@@ -59,6 +61,7 @@ public final class HttpProxyHandler extends ProxyHandler {
     private final CharSequence authorization;
     private final HttpHeaders outboundHeaders;
     private final boolean ignoreDefaultPortsInConnectHostHeader;
+    private final boolean validateInitialHeaders;
     private HttpResponseStatus status;
     private HttpHeaders inboundHeaders;
 
@@ -73,12 +76,20 @@ public final class HttpProxyHandler extends ProxyHandler {
     public HttpProxyHandler(SocketAddress proxyAddress,
                             HttpHeaders headers,
                             boolean ignoreDefaultPortsInConnectHostHeader) {
+        this(proxyAddress, headers, ignoreDefaultPortsInConnectHostHeader, true);
+    }
+
+    public HttpProxyHandler(SocketAddress proxyAddress,
+                            HttpHeaders headers,
+                            boolean ignoreDefaultPortsInConnectHostHeader,
+                            boolean validateInitialHeaders) {
         super(proxyAddress);
         username = null;
         password = null;
         authorization = null;
         this.outboundHeaders = headers;
         this.ignoreDefaultPortsInConnectHostHeader = ignoreDefaultPortsInConnectHostHeader;
+        this.validateInitialHeaders = validateInitialHeaders;
     }
 
     public HttpProxyHandler(SocketAddress proxyAddress, String username, String password) {
@@ -87,7 +98,7 @@ public final class HttpProxyHandler extends ProxyHandler {
 
     public HttpProxyHandler(SocketAddress proxyAddress, String username, String password,
                             HttpHeaders headers) {
-        this(proxyAddress, username, password, headers, false);
+        this(proxyAddress, username, password, headers, false, true);
     }
 
     public HttpProxyHandler(SocketAddress proxyAddress,
@@ -95,6 +106,15 @@ public final class HttpProxyHandler extends ProxyHandler {
                             String password,
                             HttpHeaders headers,
                             boolean ignoreDefaultPortsInConnectHostHeader) {
+        this(proxyAddress, username, password, headers, ignoreDefaultPortsInConnectHostHeader, true);
+    }
+
+    public HttpProxyHandler(SocketAddress proxyAddress,
+                            String username,
+                            String password,
+                            HttpHeaders headers,
+                            boolean ignoreDefaultPortsInConnectHostHeader,
+                            boolean validateInitialHeaders) {
         super(proxyAddress);
         this.username = ObjectUtil.checkNotNull(username, "username");
         this.password = ObjectUtil.checkNotNull(password, "password");
@@ -114,6 +134,7 @@ public final class HttpProxyHandler extends ProxyHandler {
 
         this.outboundHeaders = headers;
         this.ignoreDefaultPortsInConnectHostHeader = ignoreDefaultPortsInConnectHostHeader;
+        this.validateInitialHeaders = validateInitialHeaders;
     }
 
     @Override
@@ -165,7 +186,7 @@ public final class HttpProxyHandler extends ProxyHandler {
         FullHttpRequest req = new DefaultFullHttpRequest(
                 HttpVersion.HTTP_1_1, HttpMethod.CONNECT,
                 url,
-                Unpooled.EMPTY_BUFFER, false);
+                Unpooled.EMPTY_BUFFER, validateInitialHeaders);
 
         req.headers().set(HttpHeaderNames.HOST, hostHeader);
 
@@ -174,7 +195,18 @@ public final class HttpProxyHandler extends ProxyHandler {
         }
 
         if (outboundHeaders != null) {
-            req.headers().add(outboundHeaders);
+            if (validateInitialHeaders) {
+                // Copy each header one by one so that every value goes through the validating
+                // add(...) of the request headers. Bulk-copying another HttpHeaders instance only
+                // validates the names, which would let CR/LF in values slip into the CONNECT request.
+                Iterator<Entry<CharSequence, CharSequence>> iter = outboundHeaders.iteratorCharSequence();
+                while (iter.hasNext()) {
+                    Entry<CharSequence, CharSequence> header = iter.next();
+                    req.headers().add(header.getKey(), header.getValue());
+                }
+            } else {
+                req.headers().add(outboundHeaders);
+            }
         }
 
         return req;
